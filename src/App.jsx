@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, Bell, BellRing, Check, Clock3, Globe2, LayoutDashboard, ListChecks, LogOut, Pause, Play, Plus, Radio, Search, ShieldCheck, Trash2, X, Zap, Settings2, Eye, Code2 } from 'lucide-react'
+import { Activity, Bell, BellRing, Check, Clock3, Globe2, LayoutDashboard, ListChecks, LogOut, Pause, Play, Plus, Radio, Search, ShieldCheck, Trash2, X, Zap, Settings2, Eye, Code2, Pencil } from 'lucide-react'
 import { supabase } from './lib/supabase'
 
 const cn = (...v) => v.filter(Boolean).join(' ')
@@ -26,6 +26,7 @@ function App() {
   const [search, setSearch] = useState('')
   const [activeNav, setActiveNav] = useState('Overview')
   const [showModal, setShowModal] = useState(false)
+  const [editMonitorId, setEditMonitorId] = useState(null)
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState('')
   const [permission, setPermission] = useState('Notification' in window ? Notification.permission : 'unsupported')
@@ -84,33 +85,44 @@ function App() {
     else if (authMode === 'signup' && !result.data.session) setAuthMessage('Pendaftaran berhasil. Periksa email untuk verifikasi akun.')
   }
 
-  async function addMonitor(e) {
+  async function openEditMonitor(m) {
+    setBusy(true)
+    try {
+      const { data, error } = await supabase.functions.invoke('auto-cek-config', { body: { action: 'get', monitor_id: m.id } })
+      if (error) throw error
+      const secret = data?.config || {}
+      setEditMonitorId(m.id)
+      setForm({ name: m.name || '', url: m.target_url || '', method: m.method || 'GET', interval: String(m.interval_seconds || 60), watchMode: m.watch_mode || 'changes', countPath: m.count_path || 'data', paths: (m.selected_paths || []).join(', '), headers: JSON.stringify(secret.headers || {}, null, 2), query: JSON.stringify(secret.query_params || {}, null, 2), body: secret.request_body == null ? '' : JSON.stringify(secret.request_body, null, 2) })
+      setShowModal(true)
+    } catch (err) { setToast(err.message || 'Gagal memuat konfigurasi monitor.') }
+    finally { setBusy(false) }
+  }
+
+  async function saveMonitor(e) {
     e.preventDefault(); setBusy(true)
     try {
-      if (monitors.length >= 5) throw new Error('Maksimal 5 target monitor per akun.')
       const url = new URL(form.url)
       if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Gunakan URL HTTP atau HTTPS.')
       const headers = parseJsonObject(form.headers, 'Headers')
       const query = parseJsonObject(form.query, 'Query parameters')
       const body = form.method === 'POST' && form.body.trim() ? JSON.parse(form.body) : null
       const paths = form.paths.split(',').map(v => v.trim()).filter(Boolean)
-      const { data: monitor, error } = await supabase.from('ac_monitors').insert({
-        user_id: session.user.id, name: form.name.trim(), target_url: form.url.trim(),
-        method: form.method, interval_seconds: Math.max(60, Number(form.interval) || 60),
-        watch_mode: form.watchMode, count_path: form.watchMode === 'count' ? (form.countPath.trim() || 'data') : null,
-        selected_paths: paths, is_active: true, next_check_at: new Date().toISOString()
-      }).select().single()
-      if (error) throw error
-      const { error: configError } = await supabase.functions.invoke('auto-cek-config', {
-        body: { monitor_id: monitor.id, headers, query_params: query, request_body: body }
-      })
-      if (configError) {
-        await supabase.from('ac_monitors').delete().eq('id', monitor.id)
-        throw new Error(configError.message || 'Konfigurasi request gagal disimpan.')
+      const values = { name: form.name.trim(), target_url: form.url.trim(), method: form.method, interval_seconds: Math.max(60, Number(form.interval) || 60), watch_mode: form.watchMode, count_path: form.watchMode === 'count' ? (form.countPath.trim() || 'data') : null, selected_paths: paths, next_check_at: new Date().toISOString() }
+      if (editMonitorId) {
+        const { error: configError } = await supabase.functions.invoke('auto-cek-config', { body: { monitor_id: editMonitorId, headers, query_params: query, request_body: body } })
+        if (configError) throw new Error(configError.message || 'Konfigurasi request gagal disimpan.')
+        const { error } = await supabase.from('ac_monitors').update(values).eq('id', editMonitorId)
+        if (error) throw error
+      } else {
+        if (monitors.length >= 5) throw new Error('Maksimal 5 target monitor per akun.')
+        const { data: monitor, error } = await supabase.from('ac_monitors').insert({ ...values, user_id: session.user.id, is_active: true }).select().single()
+        if (error) throw error
+        const { error: configError } = await supabase.functions.invoke('auto-cek-config', { body: { monitor_id: monitor.id, headers, query_params: query, request_body: body } })
+        if (configError) { await supabase.from('ac_monitors').delete().eq('id', monitor.id); throw new Error(configError.message || 'Konfigurasi request gagal disimpan.') }
       }
-      setShowModal(false)
+      setShowModal(false); setEditMonitorId(null)
       setForm({ name: '', url: '', method: 'GET', interval: '60', watchMode: 'changes', countPath: 'data', paths: '', headers: '{}', query: '{}', body: '' })
-      setToast('Monitor berhasil disimpan.')
+      setToast(editMonitorId ? 'Monitor berhasil diperbarui.' : 'Monitor berhasil disimpan.')
       await refresh()
     } catch (err) { setToast(err.message || 'Gagal menyimpan monitor.') }
     finally { setBusy(false) }
