@@ -31,6 +31,7 @@ function App() {
   const [toast, setToast] = useState('')
   const [permission, setPermission] = useState('Notification' in window ? Notification.permission : 'unsupported')
   const knownEvents = useRef(new Set())
+  const eventsInitialized = useRef(false)
   const [form, setForm] = useState({ name: '', url: '', method: 'GET', interval: '60', watchMode: 'changes', countPath: 'data', paths: '', headers: '{}', query: '{}', body: '' })
 
   useEffect(() => {
@@ -42,20 +43,29 @@ function App() {
   const refresh = async (notify = false) => {
     const [{ data: ms, error: me }, { data: es, error: ee }, { data: hs, error: he }] = await Promise.all([
       supabase.from('ac_monitors').select('*').order('created_at', { ascending: false }),
-      supabase.from('ac_events').select('*, ac_monitors(name)').order('created_at', { ascending: false }).limit(40),
-      supabase.from('ac_snapshots').select('*, ac_monitors(name)').order('checked_at', { ascending: false }).limit(100)
+      supabase.from('ac_events').select('*, ac_monitors(name, watch_mode, count_path)').order('created_at', { ascending: false }).limit(100),
+      supabase.from('ac_snapshots').select('*, ac_monitors(name, watch_mode, count_path)').order('checked_at', { ascending: false }).limit(100)
     ])
     if (me) setToast(me.message)
     else setMonitors(ms || [])
     if (ee) setToast(ee.message)
     else {
       const incoming = es || []
-      if (notify && permission === 'granted') incoming.forEach(ev => {
-        if (!knownEvents.current.has(ev.id) && ev.event_type !== 'initial') {
-          new Notification('Auto-Cek: ' + (ev.ac_monitors?.name || 'Monitor'), { body: ev.summary, tag: 'ac-' + ev.id })
-        }
-      })
-      knownEvents.current = new Set(incoming.map(ev => ev.id))
+      if (!eventsInitialized.current) {
+        knownEvents.current = new Set(incoming.map(ev => ev.id))
+        eventsInitialized.current = true
+      } else {
+        if (notify && permission === 'granted') incoming.forEach(ev => {
+          if (!knownEvents.current.has(ev.id) && ev.event_type !== 'initial') {
+            const isCount = ev.changes?.some(change => String(change.path || '').endsWith('.length'))
+            new Notification('Auto-Cek: ' + (ev.ac_monitors?.name || 'Monitor'), {
+              body: isCount ? ev.summary : ev.summary,
+              tag: 'ac-' + ev.id
+            })
+          }
+        })
+        if (notify) incoming.forEach(ev => knownEvents.current.add(ev.id))
+      }
       setEvents(incoming)
     }
     if (he) setToast(he.message)
@@ -63,7 +73,7 @@ function App() {
   }
 
   useEffect(() => {
-    if (!session) { setMonitors([]); setEvents([]); setHistory([]); knownEvents.current.clear(); return }
+    if (!session) { setMonitors([]); setEvents([]); setHistory([]); knownEvents.current.clear(); eventsInitialized.current = false; return }
     let active = true
     const load = async (notify = false) => { if (active) await refresh(notify) }
     load(false)
@@ -146,6 +156,22 @@ function App() {
     setToast(result === 'granted' ? 'Notifikasi aktif saat halaman Auto-Cek terbuka.' : 'Izin notifikasi tidak diberikan.')
   }
 
+  async function openEventRequest(ev) {
+    let snapshot = ev.snapshot_id ? history.find(item => item.id === ev.snapshot_id) : null
+    if (!snapshot) {
+      const { data, error } = await supabase.from('ac_snapshots')
+        .select('*, ac_monitors(name, watch_mode, count_path)')
+        .eq('monitor_id', ev.monitor_id)
+        .order('checked_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+      if (error) { setToast(error.message); return }
+      snapshot = data
+    }
+    if (snapshot) setSelectedSnapshot(snapshot)
+    else setToast('Response request untuk aktivitas ini belum tersedia.')
+  }
+
   async function logout() { await supabase.auth.signOut() }
 
   if (!ready) return <div className="grid min-h-screen place-items-center bg-[#090e1b] text-sm text-slate-400">Memuat Auto-Cek…</div>
@@ -173,8 +199,8 @@ function App() {
           <div className="space-y-5"><section className="rounded-xl border border-white/[0.08] bg-[#0d1425] p-5"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Monitoring engine</h3><span className="rounded-full bg-teal-400/10 px-2.5 py-1 text-[9px] font-semibold text-teal-300">ACTIVE</span></div><div className="mt-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-teal-400/10 text-teal-300"><Check size={19}/></div><div><div className="text-xs font-medium">Backend terhubung</div><div className="mt-1 text-[10px] text-slate-500">Scheduler server aktif setiap menit</div></div></div><div className="mt-5 space-y-3 border-t border-white/[0.07] pt-4"><EngineRow label="Scheduler" value="Every minute"/><EngineRow label="Edge Function" value="Deployed"/><EngineRow label="Database" value="Connected"/><EngineRow label="Target limit" value="5 per account"/></div></section>
             <section className="rounded-xl border border-teal-300/15 bg-gradient-to-br from-teal-300/[0.09] to-transparent p-5"><div className="mb-3 flex h-8 w-8 items-center justify-center rounded-lg bg-teal-300/10 text-teal-200"><BellRing size={16}/></div><h3 className="text-sm font-semibold">Notifikasi browser</h3><p className="mt-2 text-[11px] leading-relaxed text-slate-400">Notifikasi muncul saat halaman Auto-Cek terbuka dan izin browser sudah diberikan.</p><button onClick={enableNotifications} className="mt-4 text-[11px] font-semibold text-teal-200">{permission === 'granted' ? 'Notifikasi diizinkan' : 'Aktifkan notifikasi'} →</button></section></div>
         </div>
-        <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><h3 className="text-sm font-semibold">Recent activity</h3><p className="mt-1 text-[11px] text-slate-500">Perubahan dan error terbaru</p></div>{events.length ? events.map(ev => <div key={ev.id} className="flex items-center gap-3 border-b border-white/[0.04] px-5 py-4 last:border-0"><div className={cn('grid h-9 w-9 place-items-center rounded-lg', ev.event_type === 'error' ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}><Activity size={16}/></div><div className="min-w-0 flex-1"><div className="text-xs font-medium">{ev.ac_monitors?.name || 'Monitor'} · {ev.summary}</div><div className="mt-1 text-[10px] capitalize text-slate-500">{ev.event_type} · {time(ev.created_at)}</div></div></div>) : <div className="p-8 text-center text-xs text-slate-500">Belum ada aktivitas. Pemeriksaan pertama akan tercatat di sini.</div>}</section>
-        <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold">Riwayat request</h3><p className="mt-1 text-[11px] text-slate-500">Hasil respons dari pemeriksaan endpoint terakhir (maks. 100 request)</p></div><span className="text-[10px] text-slate-500">{history.length} request</span></div></div>{history.length ? <div className="divide-y divide-white/[0.05]">{history.map(item => <div key={item.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold">{item.ac_monitors?.name || 'Monitor'}</span><span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[9px] text-slate-400">{item.request_method || 'HTTP'}</span><span className={cn('rounded px-2 py-0.5 font-mono text-[9px]', item.error_message || (item.http_status && item.http_status >= 400) ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}>{item.http_status || 'ERROR'}</span><span className="text-[10px] text-slate-500">{item.duration_ms ?? '—'} ms</span></div><div className="mt-1 truncate font-mono text-[10px] text-slate-500">{item.request_url || ''}</div><div className="mt-1 text-[10px] text-slate-600">{time(item.checked_at)}{item.error_message ? ' · ' + item.error_message : ''}</div></div><button onClick={() => setSelectedSnapshot(item)} className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-white/10 px-3 text-[10px] font-semibold text-teal-200 hover:bg-teal-300/10"><Eye size={13}/> Lihat response</button></div>)}</div> : <div className="p-8 text-center text-xs text-slate-500">Belum ada riwayat request. Hasil pemeriksaan otomatis akan muncul di sini.</div>}</section>
+        <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><h3 className="text-sm font-semibold">Recent activity</h3><p className="mt-1 text-[11px] text-slate-500">Perubahan dan error terbaru · klik untuk melihat response pemicunya</p></div>{events.length ? events.map(ev => { const monitor = monitors.find(m => m.id === ev.monitor_id); const countNow = monitor?.watch_mode === 'count' ? monitor.last_snapshot?.[monitor.count_path || 'data'] : null; const isLegacy = monitor?.watch_mode === 'count' && !ev.changes?.some(change => String(change.path || '').endsWith('.length')) && ev.event_type !== 'error'; return <div key={ev.id} className="flex flex-col gap-3 border-b border-white/[0.04] px-5 py-4 last:border-0 sm:flex-row sm:items-center"><div className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-lg', ev.event_type === 'error' ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}><Activity size={16}/></div><div className="min-w-0 flex-1"><div className="text-xs font-medium">{ev.ac_monitors?.name || 'Monitor'} · {ev.summary}</div><div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] capitalize text-slate-500"><span>{ev.event_type} · {time(ev.created_at)}</span>{countNow !== null && countNow !== undefined && <span className="rounded bg-teal-400/10 px-2 py-0.5 font-semibold text-teal-200">Total saat ini: {countNow}</span>}{isLegacy && <span className="rounded bg-amber-400/10 px-2 py-0.5 text-amber-200">Aktivitas mode lama</span>}</div></div><button onClick={() => openEventRequest(ev)} className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-white/10 px-3 text-[10px] font-semibold text-teal-200 hover:bg-teal-300/10"><Eye size={13}/> Lihat request</button></div>}) : <div className="p-8 text-center text-xs text-slate-500">Belum ada aktivitas. Pemeriksaan pertama akan tercatat di sini.</div>}</section>
+        <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold">Riwayat request</h3><p className="mt-1 text-[11px] text-slate-500">Hasil respons dari pemeriksaan endpoint terakhir (maks. 100 request)</p></div><span className="text-[10px] text-slate-500">{history.length} request</span></div></div>{history.length ? <div className="divide-y divide-white/[0.05]">{history.map(item => <div key={item.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold">{item.ac_monitors?.name || 'Monitor'}</span><span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[9px] text-slate-400">{item.request_method || 'HTTP'}</span><span className={cn('rounded px-2 py-0.5 font-mono text-[9px]', item.error_message || (item.http_status && item.http_status >= 400) ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}>{item.http_status || 'ERROR'}</span><span className="text-[10px] text-slate-500">{item.duration_ms ?? '—'} ms</span>{item.ac_monitors?.watch_mode === 'count' && <span className="rounded bg-teal-400/10 px-2 py-0.5 text-[9px] font-semibold text-teal-200">Total: {item.response_data?.[item.ac_monitors?.count_path || 'data'] ?? '—'}</span>}</div><div className="mt-1 truncate font-mono text-[10px] text-slate-500">{item.request_url || ''}</div><div className="mt-1 text-[10px] text-slate-600">{time(item.checked_at)}{item.error_message ? ' · ' + item.error_message : ''}</div></div><button onClick={() => setSelectedSnapshot(item)} className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-white/10 px-3 text-[10px] font-semibold text-teal-200 hover:bg-teal-300/10"><Eye size={13}/> Lihat response</button></div>)}</div> : <div className="p-8 text-center text-xs text-slate-500">Belum ada riwayat request. Hasil pemeriksaan otomatis akan muncul di sini.</div>}</section>
         <footer className="flex flex-col gap-2 py-7 text-[10px] text-slate-600 sm:flex-row sm:justify-between"><span>Auto-Cek · API Monitoring Workspace</span><span className="flex items-center gap-2"><ShieldCheck size={12}/> Credentials stay server-side</span></footer>
       </div>
     </main>
@@ -190,7 +216,7 @@ function App() {
         <div className="rounded-lg border border-teal-300/10 bg-teal-300/[0.05] p-3 text-[10px] leading-relaxed text-slate-400"><ShieldCheck size={13} className="mr-1 inline text-teal-300"/> Credential disimpan di tabel privat. Maksimal 5 target per akun.</div>
         <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={() => { setShowModal(false); setEditMonitorId(null) }} className="rounded-lg border border-white/10 px-4 py-2.5 text-xs text-slate-300">Batal</button><button disabled={busy} className="rounded-lg bg-teal-300 px-4 py-2.5 text-xs font-bold text-slate-950 disabled:opacity-50">{busy ? 'Menyimpan…' : editMonitorId ? 'Simpan perubahan' : 'Simpan monitor'}</button></div>
       </form></div></div>}
-    {selectedSnapshot && <div className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-sm"><div className="my-auto max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-2xl border border-white/10 bg-[#10182a] shadow-2xl"><div className="flex items-start justify-between border-b border-white/[0.08] p-5"><div className="min-w-0"><h3 className="text-sm font-semibold">Detail response</h3><p className="mt-1 truncate text-[10px] text-slate-500">{selectedSnapshot.request_method} · {selectedSnapshot.request_url}</p><div className="mt-2 flex flex-wrap gap-2 text-[10px] text-slate-400"><span>HTTP: {selectedSnapshot.http_status || 'Tidak tersedia'}</span><span>· {selectedSnapshot.duration_ms ?? '—'} ms</span><span>· {time(selectedSnapshot.checked_at)}</span></div></div><button onClick={() => setSelectedSnapshot(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-white/5"><X size={17}/></button></div><div className="max-h-[70vh] overflow-auto p-5"><div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Response body (JSON)</div>{selectedSnapshot.error_message && <div className="mb-3 rounded-lg border border-rose-400/20 bg-rose-400/10 p-3 text-xs text-rose-200">{selectedSnapshot.error_message}</div>}<pre className="overflow-x-auto rounded-xl border border-white/[0.07] bg-[#080d18] p-4 text-[11px] leading-relaxed text-teal-100">{JSON.stringify(selectedSnapshot.response_body ?? selectedSnapshot.response_data ?? null, null, 2)}</pre></div><div className="flex justify-end border-t border-white/[0.08] p-4"><button onClick={() => setSelectedSnapshot(null)} className="rounded-lg border border-white/10 px-4 py-2 text-xs text-slate-300">Tutup</button></div></div></div>}
+    {selectedSnapshot && <div className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-sm"><div className="my-auto max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-2xl border border-white/10 bg-[#10182a] shadow-2xl"><div className="flex items-start justify-between border-b border-white/[0.08] p-5"><div className="min-w-0"><h3 className="text-sm font-semibold">Detail response</h3><p className="mt-1 truncate text-[10px] text-slate-500">{selectedSnapshot.request_method} · {selectedSnapshot.request_url}</p><div className="mt-2 flex flex-wrap gap-2 text-[10px] text-slate-400"><span>HTTP: {selectedSnapshot.http_status || 'Tidak tersedia'}</span><span>· {selectedSnapshot.duration_ms ?? '—'} ms</span>{selectedSnapshot.ac_monitors?.watch_mode === 'count' && <span>· Total data: {selectedSnapshot.response_data?.[selectedSnapshot.ac_monitors?.count_path || 'data'] ?? '—'}</span>}<span>· {time(selectedSnapshot.checked_at)}</span></div></div><button onClick={() => setSelectedSnapshot(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-white/5"><X size={17}/></button></div><div className="max-h-[70vh] overflow-auto p-5"><div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Response body (JSON)</div>{selectedSnapshot.error_message && <div className="mb-3 rounded-lg border border-rose-400/20 bg-rose-400/10 p-3 text-xs text-rose-200">{selectedSnapshot.error_message}</div>}<pre className="overflow-x-auto rounded-xl border border-white/[0.07] bg-[#080d18] p-4 text-[11px] leading-relaxed text-teal-100">{JSON.stringify(selectedSnapshot.response_body ?? selectedSnapshot.response_data ?? null, null, 2)}</pre></div><div className="flex justify-end border-t border-white/[0.08] p-4"><button onClick={() => setSelectedSnapshot(null)} className="rounded-lg border border-white/10 px-4 py-2 text-xs text-slate-300">Tutup</button></div></div></div>}
     {toast && <div className="fixed bottom-5 right-5 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-teal-300/20 bg-[#142336] px-4 py-3 text-xs text-teal-100 shadow-2xl"><Check size={15}/>{toast}<button onClick={() => setToast('')}><X size={13}/></button></div>}
   </div>
 }
