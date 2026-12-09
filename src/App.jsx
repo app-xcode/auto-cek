@@ -185,18 +185,34 @@ function App() {
   }
 
   async function clearRequestHistory() {
-    if (!confirm('Hapus seluruh riwayat request yang tersimpan? Data aktivitas monitor tidak akan dihapus.')) return
+    if (!confirm('Hapus riwayat request dan reset baseline jumlah data ke 0? Aktivitas lama tetap ditampilkan.')) return
     setClearingHistory(true)
     try {
       const monitorIds = monitors.map(m => m.id)
       if (monitorIds.length) {
         const { error } = await supabase.from('ac_snapshots').delete().in('monitor_id', monitorIds)
         if (error) throw error
+
+        // Reset count monitors to a zero baseline; the next positive response must notify.
+        for (const monitor of monitors) {
+          const baseline = monitor.watch_mode === 'count'
+            ? { [monitor.count_path || 'data']: 0 }
+            : null
+          const { error: resetError } = await supabase.from('ac_monitors')
+            .update({ last_snapshot: baseline, last_status: 'waiting' })
+            .eq('id', monitor.id)
+          if (resetError) throw resetError
+        }
       }
+      setMonitors(current => current.map(m => ({
+        ...m,
+        last_snapshot: m.watch_mode === 'count' ? { [m.count_path || 'data']: 0 } : null,
+        last_status: 'waiting'
+      })))
       setHistory([])
       setShowAllHistory(false)
       setSelectedSnapshot(null)
-      setToast('Riwayat request berhasil dibersihkan.')
+      setToast('Riwayat dibersihkan. Baseline jumlah data direset ke 0.')
       await refresh()
     } catch (err) {
       setToast(err.message || 'Gagal menghapus riwayat request.')
