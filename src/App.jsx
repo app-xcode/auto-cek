@@ -1,147 +1,186 @@
-import { useMemo, useState } from 'react'
-import {
-  Activity, AlertCircle, ArrowDownRight, ArrowUpRight, Bell, BellRing,
-  Check, ChevronDown, CircleHelp, Clock3, Code2, Database, ExternalLink,
-  Eye, Filter, Globe2, LayoutDashboard, ListChecks, MoreHorizontal,
-  Pause, Play, Plus, Radio, Search, Settings2, ShieldCheck, SlidersHorizontal,
-  Sparkles, Trash2, X, Zap
-} from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, Bell, BellRing, Check, Clock3, Globe2, LayoutDashboard, ListChecks, LogOut, Pause, Play, Plus, Radio, Search, ShieldCheck, Trash2, X, Zap, Settings2 } from 'lucide-react'
+import { supabase } from './lib/supabase'
 
-const initialMonitors = [
-  { id: 1, name: 'Public API — Products', method: 'GET', url: 'https://api.example.com/v1/products', status: 'waiting', interval: 60, last: 'Belum pernah dicek', changes: 0 },
-  { id: 2, name: 'Order Status', method: 'POST', url: 'https://api.example.com/v1/orders/status', status: 'paused', interval: 60, last: 'Belum pernah dicek', changes: 0 },
-]
-
-const initialEvents = [
-  { id: 1, title: 'Belum ada perubahan data', detail: 'Perubahan dari target API akan muncul di sini.', time: 'Menunggu monitor pertama', type: 'info' },
-]
-
-function cn(...values) { return values.filter(Boolean).join(' ') }
+const cn = (...v) => v.filter(Boolean).join(' ')
+const time = v => v ? new Date(v).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' }) : 'Belum pernah'
+const parseJsonObject = (raw, label) => {
+  if (!raw.trim()) return {}
+  const value = JSON.parse(raw)
+  if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error(label + ' harus berupa JSON object.')
+  return value
+}
 
 function App() {
-  const [monitors, setMonitors] = useState(initialMonitors)
+  const [session, setSession] = useState(null)
+  const [ready, setReady] = useState(false)
+  const [authMode, setAuthMode] = useState('login')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authMessage, setAuthMessage] = useState('')
+  const [monitors, setMonitors] = useState([])
+  const [events, setEvents] = useState([])
+  const [search, setSearch] = useState('')
   const [activeNav, setActiveNav] = useState('Overview')
   const [showModal, setShowModal] = useState(false)
-  const [search, setSearch] = useState('')
-  const [form, setForm] = useState({ name: '', url: '', method: 'GET', interval: '60' })
-  const [events] = useState(initialEvents)
+  const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState('')
+  const [permission, setPermission] = useState('Notification' in window ? Notification.permission : 'unsupported')
+  const knownEvents = useRef(new Set())
+  const [form, setForm] = useState({ name: '', url: '', method: 'GET', interval: '60', paths: '', headers: '{}', query: '{}', body: '' })
 
-  const filtered = useMemo(() => monitors.filter(m => (m.name + m.url).toLowerCase().includes(search.toLowerCase())), [monitors, search])
-  const running = monitors.filter(m => m.status === 'waiting').length
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true) })
+    const { data } = supabase.auth.onAuthStateChange((_event, next) => { setSession(next); setReady(true) })
+    return () => data.subscription.unsubscribe()
+  }, [])
 
-  function addMonitor(e) {
-    e.preventDefault()
-    if (!form.name.trim() || !form.url.trim()) return
-    try { new URL(form.url) } catch { setToast('URL tidak valid. Gunakan URL lengkap dengan https://'); return }
-    setMonitors(prev => [...prev, { id: Date.now(), name: form.name, url: form.url, method: form.method, interval: Math.max(60, Number(form.interval) || 60), status: 'waiting', last: 'Menunggu pemeriksaan pertama', changes: 0 }])
-    setForm({ name: '', url: '', method: 'GET', interval: '60' })
-    setShowModal(false)
-    setToast('Monitor ditambahkan ke tampilan demo.')
-    setTimeout(() => setToast(''), 3200)
+  const refresh = async (notify = false) => {
+    const [{ data: ms, error: me }, { data: es, error: ee }] = await Promise.all([
+      supabase.from('ac_monitors').select('*').order('created_at', { ascending: false }),
+      supabase.from('ac_events').select('*, ac_monitors(name)').order('created_at', { ascending: false }).limit(40)
+    ])
+    if (me) setToast(me.message)
+    else setMonitors(ms || [])
+    if (ee) setToast(ee.message)
+    else {
+      const incoming = es || []
+      if (notify && permission === 'granted') incoming.forEach(ev => {
+        if (!knownEvents.current.has(ev.id) && ev.event_type !== 'initial') {
+          new Notification('Auto-Cek: ' + (ev.ac_monitors?.name || 'Monitor'), { body: ev.summary, tag: 'ac-' + ev.id })
+        }
+      })
+      knownEvents.current = new Set(incoming.map(ev => ev.id))
+      setEvents(incoming)
+    }
   }
 
-  function toggleMonitor(id) {
-    setMonitors(prev => prev.map(m => m.id === id ? { ...m, status: m.status === 'paused' ? 'waiting' : 'paused' } : m))
+  useEffect(() => {
+    if (!session) { setMonitors([]); setEvents([]); knownEvents.current.clear(); return }
+    let active = true
+    const load = async (notify = false) => { if (active) await refresh(notify) }
+    load(false)
+    const timer = setInterval(() => load(true), 15000)
+    return () => { active = false; clearInterval(timer) }
+  }, [session, permission])
+
+  const filtered = useMemo(() => monitors.filter(m => (m.name + m.target_url).toLowerCase().includes(search.toLowerCase())), [monitors, search])
+  const activeCount = monitors.filter(m => m.is_active).length
+  const changeCount = events.filter(e => ['changed', 'added', 'removed'].includes(e.event_type)).length
+
+  async function authenticate(e) {
+    e.preventDefault(); setAuthBusy(true); setAuthMessage('')
+    const result = authMode === 'login'
+      ? await supabase.auth.signInWithPassword({ email, password })
+      : await supabase.auth.signUp({ email, password })
+    setAuthBusy(false)
+    if (result.error) setAuthMessage(result.error.message)
+    else if (authMode === 'signup' && !result.data.session) setAuthMessage('Pendaftaran berhasil. Periksa email untuk verifikasi akun.')
   }
 
-  const navItems = [
-    { label: 'Overview', icon: LayoutDashboard },
-    { label: 'Monitors', icon: Radio, count: monitors.length },
-    { label: 'Activity log', icon: ListChecks },
-    { label: 'Notifications', icon: Bell },
-  ]
+  async function addMonitor(e) {
+    e.preventDefault(); setBusy(true)
+    try {
+      if (monitors.length >= 5) throw new Error('Maksimal 5 target monitor per akun.')
+      const url = new URL(form.url)
+      if (!['https:', 'http:'].includes(url.protocol)) throw new Error('Gunakan URL HTTP atau HTTPS.')
+      const headers = parseJsonObject(form.headers, 'Headers')
+      const query = parseJsonObject(form.query, 'Query parameters')
+      const body = form.method === 'POST' && form.body.trim() ? JSON.parse(form.body) : null
+      const paths = form.paths.split(',').map(v => v.trim()).filter(Boolean)
+      const { data: monitor, error } = await supabase.from('ac_monitors').insert({
+        user_id: session.user.id, name: form.name.trim(), target_url: form.url.trim(),
+        method: form.method, interval_seconds: Math.max(60, Number(form.interval) || 60),
+        selected_paths: paths, is_active: true, next_check_at: new Date().toISOString()
+      }).select().single()
+      if (error) throw error
+      const { error: configError } = await supabase.functions.invoke('auto-cek-config', {
+        body: { monitor_id: monitor.id, headers, query_params: query, request_body: body }
+      })
+      if (configError) {
+        await supabase.from('ac_monitors').delete().eq('id', monitor.id)
+        throw new Error(configError.message || 'Konfigurasi request gagal disimpan.')
+      }
+      setShowModal(false)
+      setForm({ name: '', url: '', method: 'GET', interval: '60', paths: '', headers: '{}', query: '{}', body: '' })
+      setToast('Monitor berhasil disimpan.')
+      await refresh()
+    } catch (err) { setToast(err.message || 'Gagal menyimpan monitor.') }
+    finally { setBusy(false) }
+  }
 
-  return (
-    <div className="min-h-screen bg-[#090e1b] text-slate-100">
-      <aside className="fixed inset-y-0 left-0 z-20 hidden w-[250px] flex-col border-r border-white/[0.07] bg-[#0c1222] lg:flex">
-        <div className="flex h-[76px] items-center gap-3 border-b border-white/[0.07] px-6">
-          <div className="grid h-9 w-9 place-items-center rounded-xl bg-teal-400 text-slate-950"><Activity size={20} strokeWidth={2.7}/></div>
-          <div><div className="text-[16px] font-bold tracking-tight">auto<span className="text-teal-300">-cek</span></div><div className="text-[10px] tracking-[.18em] text-slate-500">API MONITORING</div></div>
-        </div>
-        <div className="px-4 pt-7">
-          <div className="mb-3 px-3 text-[10px] font-semibold uppercase tracking-[.18em] text-slate-600">Workspace</div>
-          <nav className="space-y-1">
-            {navItems.map(({ label, icon: Icon, count }) => <button key={label} onClick={() => setActiveNav(label)} className={cn('flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px] transition', activeNav === label ? 'bg-teal-400/10 font-semibold text-teal-200' : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-100')}><Icon size={17}/><span className="flex-1">{label}</span>{count !== undefined && <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px] text-slate-400">{count}</span>}</button>)}
-          </nav>
-        </div>
-        <div className="mt-8 px-4">
-          <div className="mb-3 px-3 text-[10px] font-semibold uppercase tracking-[.18em] text-slate-600">Preferences</div>
-          <button onClick={() => setActiveNav('Settings')} className={cn('flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[13px]', activeNav === 'Settings' ? 'bg-teal-400/10 text-teal-200' : 'text-slate-400 hover:bg-white/[0.04]')}><Settings2 size={17}/>Settings</button>
-        </div>
-        <div className="mt-auto border-t border-white/[0.07] p-4">
-          <div className="rounded-xl border border-teal-300/10 bg-teal-300/[0.05] p-3">
-            <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-teal-200"><ShieldCheck size={15}/> Monitoring aman</div>
-            <p className="text-[11px] leading-relaxed text-slate-500">Credential target akan diproses di backend dan tidak ditampilkan ke publik.</p>
-          </div>
-          <div className="mt-4 flex items-center gap-3 px-1"><div className="grid h-8 w-8 place-items-center rounded-full bg-slate-700 text-xs font-bold">AC</div><div className="min-w-0 flex-1"><div className="text-xs font-medium">Workspace</div><div className="text-[10px] text-slate-500">Local preview</div></div><MoreHorizontal size={17} className="text-slate-500"/></div>
-        </div>
-      </aside>
+  async function toggleMonitor(m) {
+    const { error } = await supabase.from('ac_monitors').update({ is_active: !m.is_active, next_check_at: new Date().toISOString() }).eq('id', m.id)
+    if (error) setToast(error.message); else refresh()
+  }
 
-      <main className="min-h-screen lg:pl-[250px]">
-        <header className="sticky top-0 z-10 flex h-[76px] items-center justify-between border-b border-white/[0.07] bg-[#090e1b]/90 px-5 backdrop-blur-xl sm:px-8">
-          <div><div className="text-[11px] text-slate-500">Workspace / <span className="text-slate-300">{activeNav}</span></div><h1 className="mt-1 text-lg font-semibold tracking-tight">{activeNav === 'Overview' ? 'Monitoring overview' : activeNav}</h1></div>
-          <div className="flex items-center gap-2 sm:gap-3"><div className="hidden items-center gap-2 rounded-full border border-white/10 px-3 py-1.5 text-[11px] text-slate-400 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-amber-400"/> Backend belum terhubung</div><button aria-label="Help" className="grid h-9 w-9 place-items-center rounded-lg border border-white/[0.08] text-slate-400 hover:bg-white/[0.05]"><CircleHelp size={17}/></button><button aria-label="Notifications" className="relative grid h-9 w-9 place-items-center rounded-lg border border-white/[0.08] text-slate-400 hover:bg-white/[0.05]"><Bell size={17}/><span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-teal-300"/></button></div>
-        </header>
+  async function deleteMonitor(m) {
+    if (!confirm('Hapus monitor "' + m.name + '" beserta riwayatnya?')) return
+    const { error } = await supabase.from('ac_monitors').delete().eq('id', m.id)
+    if (error) setToast(error.message); else { setToast('Monitor dihapus.'); refresh() }
+  }
 
-        <div className="mx-auto max-w-[1440px] px-5 py-7 sm:px-8 sm:py-9">
-          <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-            <div><div className="mb-2 flex items-center gap-2 text-xs font-medium text-teal-300"><Sparkles size={14}/> YOUR API WATCHTOWER</div><h2 className="text-2xl font-semibold tracking-tight sm:text-[28px]">Pantau perubahan. <span className="text-slate-500">Tanpa refresh manual.</span></h2><p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-400">Biarkan Auto-Cek memeriksa endpoint secara berkala dan memberi tahu saat data berubah.</p></div>
-            <button onClick={() => setShowModal(true)} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-teal-300 px-4 text-xs font-bold text-slate-950 shadow-lg shadow-teal-950/20 transition hover:bg-teal-200"><Plus size={16}/> Tambah monitor</button>
-          </div>
+  async function enableNotifications() {
+    if (!('Notification' in window)) { setToast('Browser ini tidak mendukung notifikasi.'); return }
+    const result = await Notification.requestPermission()
+    setPermission(result)
+    setToast(result === 'granted' ? 'Notifikasi aktif saat halaman Auto-Cek terbuka.' : 'Izin notifikasi tidak diberikan.')
+  }
 
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <Stat icon={Radio} label="Total monitors" value={monitors.length} hint="Target terdaftar" />
-            <Stat icon={Activity} label="Active monitors" value={running} hint="Siap dijadwalkan" accent />
-            <Stat icon={Zap} label="Changes detected" value="—" hint="Menunggu data pertama" />
-            <Stat icon={Clock3} label="Check interval" value="60s" hint="Interval minimum" />
-          </div>
+  async function logout() { await supabase.auth.signOut() }
 
-          <div className="mt-7 grid gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(280px,.85fr)]">
-            <section className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]">
-              <div className="flex flex-col gap-3 border-b border-white/[0.07] p-5 sm:flex-row sm:items-center sm:justify-between"><div><h3 className="text-sm font-semibold">Your monitors</h3><p className="mt-1 text-[11px] text-slate-500">Daftar endpoint yang akan dipantau</p></div><div className="flex gap-2"><div className="relative flex-1 sm:w-48"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"/><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari monitor..." className="h-9 w-full rounded-lg border border-white/10 bg-[#090e1b] pl-9 pr-3 text-xs outline-none placeholder:text-slate-600 focus:border-teal-300/50"/></div><button className="grid h-9 w-9 place-items-center rounded-lg border border-white/10 text-slate-400"><Filter size={15}/></button></div></div>
-              <div className="hidden grid-cols-[minmax(0,1.5fr)_75px_100px_110px_80px] gap-3 bg-white/[0.025] px-5 py-3 text-[10px] font-semibold uppercase tracking-wider text-slate-600 md:grid"><span>Monitor</span><span>Method</span><span>Status</span><span>Last checked</span><span className="text-right">Action</span></div>
-              <div className="divide-y divide-white/[0.06]">
-                {filtered.map(m => <div key={m.id} className="grid gap-3 px-5 py-4 transition hover:bg-white/[0.02] md:grid-cols-[minmax(0,1.5fr)_75px_100px_110px_80px] md:items-center">
-                  <div className="min-w-0"><div className="flex items-center gap-2 text-xs font-semibold"><Globe2 size={14} className="shrink-0 text-slate-500"/><span className="truncate">{m.name}</span></div><div className="mt-1 truncate pl-5 font-mono text-[10px] text-slate-500">{m.url}</div></div>
-                  <div><span className={cn('rounded px-2 py-1 font-mono text-[10px] font-bold', m.method === 'GET' ? 'bg-sky-400/10 text-sky-300' : 'bg-violet-400/10 text-violet-300')}>{m.method}</span></div>
-                  <div><span className={cn('inline-flex items-center gap-1.5 text-[10px]', m.status === 'paused' ? 'text-slate-500' : 'text-teal-300')}><span className={cn('h-1.5 w-1.5 rounded-full', m.status === 'paused' ? 'bg-slate-600' : 'bg-teal-300')}/>{m.status === 'paused' ? 'Paused' : 'Scheduled'}</span></div>
-                  <div className="text-[10px] text-slate-500">{m.last}</div>
-                  <div className="flex items-center justify-end gap-1"><button title={m.status === 'paused' ? 'Aktifkan' : 'Jeda'} onClick={() => toggleMonitor(m.id)} className="grid h-8 w-8 place-items-center rounded-md text-slate-400 hover:bg-white/[0.06] hover:text-white">{m.status === 'paused' ? <Play size={14}/> : <Pause size={14}/>}</button><button title="Hapus" onClick={() => setMonitors(prev => prev.filter(x => x.id !== m.id))} className="grid h-8 w-8 place-items-center rounded-md text-slate-500 hover:bg-rose-400/10 hover:text-rose-300"><Trash2 size={14}/></button></div>
-                </div>)}
-                {filtered.length === 0 && <div className="p-10 text-center text-xs text-slate-500">Tidak ada monitor yang cocok.</div>}
-              </div>
-              <div className="flex items-center justify-between border-t border-white/[0.07] px-5 py-3 text-[10px] text-slate-500"><span>Menampilkan {filtered.length} dari {monitors.length} monitor</span><span>Interval minimum 60 detik</span></div>
-            </section>
+  if (!ready) return <div className="grid min-h-screen place-items-center bg-[#090e1b] text-sm text-slate-400">Memuat Auto-Cek…</div>
+  if (!session) return <AuthScreen {...{ authMode, setAuthMode, email, setEmail, password, setPassword, authBusy, authMessage, authenticate }} />
 
-            <div className="space-y-5">
-              <section className="rounded-xl border border-white/[0.08] bg-[#0d1425] p-5">
-                <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Monitoring engine</h3><span className="rounded-full bg-amber-400/10 px-2.5 py-1 text-[9px] font-semibold text-amber-300">NOT CONNECTED</span></div>
-                <div className="mt-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-amber-400/10 text-amber-300"><AlertCircle size={19}/></div><div><div className="text-xs font-medium">Backend setup diperlukan</div><div className="mt-1 text-[10px] text-slate-500">Belum ada request otomatis berjalan</div></div></div>
-                <div className="mt-5 space-y-3 border-t border-white/[0.07] pt-4"><EngineRow label="Scheduler" value="Not configured"/><EngineRow label="Edge Function" value="Not deployed"/><EngineRow label="Database" value="Not connected"/><EngineRow label="Web Push" value="Not configured"/></div>
-              </section>
-              <section className="rounded-xl border border-teal-300/15 bg-gradient-to-br from-teal-300/[0.09] to-transparent p-5"><div className="mb-3 flex h-8 w-8 items-center justify-center rounded-lg bg-teal-300/10 text-teal-200"><BellRing size={16}/></div><h3 className="text-sm font-semibold">Jangan lewatkan perubahan</h3><p className="mt-2 text-[11px] leading-relaxed text-slate-400">Aktifkan notifikasi browser agar kamu mendapat pemberitahuan saat monitor menemukan data baru atau nilai berubah.</p><button onClick={() => setToast('Notifikasi browser akan diaktifkan setelah integrasi Web Push selesai.')} className="mt-4 inline-flex items-center gap-2 text-[11px] font-semibold text-teal-200 hover:text-teal-100">Pelajari notifikasi <ExternalLink size={12}/></button></section>
-            </div>
-          </div>
-
-          <section className="mt-5 rounded-xl border border-white/[0.08] bg-[#0d1425]">
-            <div className="flex items-center justify-between border-b border-white/[0.07] px-5 py-4"><div><h3 className="text-sm font-semibold">Recent activity</h3><p className="mt-1 text-[11px] text-slate-500">Aktivitas dan perubahan terbaru</p></div><button className="text-[10px] font-medium text-teal-300">Lihat semua</button></div>
-            {events.map(event => <div key={event.id} className="flex items-center gap-3 px-5 py-5"><div className="grid h-9 w-9 place-items-center rounded-lg bg-slate-400/10 text-slate-400"><Activity size={16}/></div><div className="min-w-0 flex-1"><div className="text-xs font-medium">{event.title}</div><div className="mt-1 text-[10px] text-slate-500">{event.detail}</div></div><div className="hidden text-[10px] text-slate-600 sm:block">{event.time}</div></div>)}
+  const nav = [{ label: 'Overview', icon: LayoutDashboard }, { label: 'Monitors', icon: Radio, count: monitors.length }, { label: 'Activity log', icon: ListChecks }]
+  return <div className="min-h-screen bg-[#090e1b] text-slate-100">
+    <aside className="fixed inset-y-0 left-0 z-20 hidden w-[250px] flex-col border-r border-white/[0.07] bg-[#0c1222] lg:flex">
+      <Brand />
+      <div className="px-4 pt-7"><div className="mb-3 px-3 text-[10px] font-semibold uppercase tracking-[.18em] text-slate-600">Workspace</div><nav className="space-y-1">{nav.map(({ label, icon: Icon, count }) => <button key={label} onClick={() => setActiveNav(label)} className={cn('flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[13px]', activeNav === label ? 'bg-teal-400/10 font-semibold text-teal-200' : 'text-slate-400 hover:bg-white/[0.04]')}><Icon size={17}/><span className="flex-1">{label}</span>{count !== undefined && <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[10px]">{count}</span>}</button>)}</nav></div>
+      <div className="mt-8 px-4"><button onClick={() => setActiveNav('Settings')} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] text-slate-400 hover:bg-white/[0.04]"><Settings2 size={17}/>Settings</button></div>
+      <div className="mt-auto border-t border-white/[0.07] p-4"><div className="rounded-xl border border-teal-300/10 bg-teal-300/[0.05] p-3"><div className="mb-2 flex items-center gap-2 text-xs font-semibold text-teal-200"><ShieldCheck size={15}/> Monitoring aman</div><p className="text-[11px] leading-relaxed text-slate-500">Credential disimpan di tabel privat dan hanya diproses backend.</p></div><div className="mt-4 flex items-center gap-2"><div className="grid h-8 w-8 place-items-center rounded-full bg-slate-700 text-xs font-bold">AC</div><div className="min-w-0 flex-1"><div className="truncate text-xs font-medium">{session.user.email}</div><div className="text-[10px] text-slate-500">Signed in</div></div><button title="Keluar" onClick={logout} className="text-slate-500 hover:text-white"><LogOut size={16}/></button></div></div>
+    </aside>
+    <main className="min-h-screen lg:pl-[250px]">
+      <header className="sticky top-0 z-10 flex h-[76px] items-center justify-between border-b border-white/[0.07] bg-[#090e1b]/90 px-5 backdrop-blur-xl sm:px-8"><div><div className="text-[11px] text-slate-500">Workspace / <span className="text-slate-300">{activeNav}</span></div><h1 className="mt-1 text-lg font-semibold">{activeNav === 'Overview' ? 'Monitoring overview' : activeNav}</h1></div><div className="flex items-center gap-2"><span className="hidden items-center gap-2 rounded-full border border-teal-300/15 px-3 py-1.5 text-[11px] text-teal-200 sm:flex"><span className="h-1.5 w-1.5 rounded-full bg-teal-300"/> Backend connected</span><button onClick={enableNotifications} title="Aktifkan notifikasi" className="relative grid h-9 w-9 place-items-center rounded-lg border border-white/[0.08] text-slate-400 hover:bg-white/[0.05]"><Bell size={17}/>{permission === 'granted' && <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-teal-300"/>}</button></div></header>
+      <div className="mx-auto max-w-[1440px] px-5 py-7 sm:px-8 sm:py-9">
+        <div className="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end"><div><div className="mb-2 flex items-center gap-2 text-xs font-medium text-teal-300"><Zap size={14}/> YOUR API WATCHTOWER</div><h2 className="text-2xl font-semibold tracking-tight sm:text-[28px]">Pantau perubahan. <span className="text-slate-500">Tanpa refresh manual.</span></h2><p className="mt-2 max-w-xl text-sm leading-relaxed text-slate-400">Auto-Cek memeriksa endpoint secara berkala dan mencatat perubahan respons.</p></div><button onClick={() => setShowModal(true)} disabled={monitors.length >= 5} className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-teal-300 px-4 text-xs font-bold text-slate-950 hover:bg-teal-200 disabled:opacity-40"><Plus size={16}/> Tambah monitor</button></div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Stat icon={Radio} label="Total monitors" value={monitors.length} hint="Maksimal 5 target"/><Stat icon={Activity} label="Active monitors" value={activeCount} hint="Dijadwalkan otomatis" accent/><Stat icon={Zap} label="Changes detected" value={changeCount} hint="Dari riwayat terbaru"/><Stat icon={Clock3} label="Check interval" value="60s+" hint="Interval minimum"/></div>
+        <div className="mt-7 grid gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(280px,.85fr)]">
+          <section className="overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="flex flex-col gap-3 border-b border-white/[0.07] p-5 sm:flex-row sm:items-center sm:justify-between"><div><h3 className="text-sm font-semibold">Your monitors</h3><p className="mt-1 text-[11px] text-slate-500">Endpoint yang sedang dipantau</p></div><div className="relative sm:w-52"><Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500"/><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari monitor..." className="h-9 w-full rounded-lg border border-white/10 bg-[#090e1b] pl-9 pr-3 text-xs outline-none placeholder:text-slate-600 focus:border-teal-300/50"/></div></div>
+            <div className="hidden grid-cols-[minmax(0,1.5fr)_75px_100px_130px_80px] gap-3 bg-white/[0.025] px-5 py-3 text-[10px] font-semibold uppercase tracking-wider text-slate-600 md:grid"><span>Monitor</span><span>Method</span><span>Status</span><span>Last checked</span><span className="text-right">Action</span></div>
+            <div className="divide-y divide-white/[0.06]">{filtered.map(m => <div key={m.id} className="grid gap-3 px-5 py-4 hover:bg-white/[0.02] md:grid-cols-[minmax(0,1.5fr)_75px_100px_130px_80px] md:items-center"><div className="min-w-0"><div className="flex items-center gap-2 text-xs font-semibold"><Globe2 size={14} className="shrink-0 text-slate-500"/><span className="truncate">{m.name}</span></div><div className="mt-1 truncate pl-5 font-mono text-[10px] text-slate-500">{m.target_url}</div></div><div><span className={cn('rounded px-2 py-1 font-mono text-[10px] font-bold', m.method === 'GET' ? 'bg-sky-400/10 text-sky-300' : 'bg-violet-400/10 text-violet-300')}>{m.method}</span></div><div><Status status={m.last_status} active={m.is_active}/></div><div className="text-[10px] text-slate-500">{time(m.last_checked_at)}</div><div className="flex items-center justify-end gap-1"><button title={m.is_active ? 'Jeda' : 'Aktifkan'} onClick={() => toggleMonitor(m)} className="grid h-8 w-8 place-items-center rounded-md text-slate-400 hover:bg-white/[0.06]">{m.is_active ? <Pause size={14}/> : <Play size={14}/>}</button><button title="Hapus" onClick={() => deleteMonitor(m)} className="grid h-8 w-8 place-items-center rounded-md text-slate-500 hover:bg-rose-400/10 hover:text-rose-300"><Trash2 size={14}/></button></div></div>)}
+              {!filtered.length && <div className="p-10 text-center text-xs text-slate-500">{monitors.length ? 'Tidak ada monitor yang cocok.' : 'Belum ada target. Tambahkan endpoint pertama untuk memulai.'}</div>}</div><div className="flex items-center justify-between border-t border-white/[0.07] px-5 py-3 text-[10px] text-slate-500"><span>{filtered.length} dari {monitors.length} monitor</span><span>Scheduler server setiap menit</span></div>
           </section>
-          <footer className="flex flex-col gap-2 py-7 text-[10px] text-slate-600 sm:flex-row sm:items-center sm:justify-between"><span>Auto-Cek · API Monitoring Workspace</span><span className="flex items-center gap-2"><ShieldCheck size={12}/> Credentials stay server-side · Preview mode</span></footer>
+          <div className="space-y-5"><section className="rounded-xl border border-white/[0.08] bg-[#0d1425] p-5"><div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Monitoring engine</h3><span className="rounded-full bg-teal-400/10 px-2.5 py-1 text-[9px] font-semibold text-teal-300">ACTIVE</span></div><div className="mt-5 flex items-center gap-3"><div className="grid h-10 w-10 place-items-center rounded-xl bg-teal-400/10 text-teal-300"><Check size={19}/></div><div><div className="text-xs font-medium">Backend terhubung</div><div className="mt-1 text-[10px] text-slate-500">Scheduler server aktif setiap menit</div></div></div><div className="mt-5 space-y-3 border-t border-white/[0.07] pt-4"><EngineRow label="Scheduler" value="Every minute"/><EngineRow label="Edge Function" value="Deployed"/><EngineRow label="Database" value="Connected"/><EngineRow label="Target limit" value="5 per account"/></div></section>
+            <section className="rounded-xl border border-teal-300/15 bg-gradient-to-br from-teal-300/[0.09] to-transparent p-5"><div className="mb-3 flex h-8 w-8 items-center justify-center rounded-lg bg-teal-300/10 text-teal-200"><BellRing size={16}/></div><h3 className="text-sm font-semibold">Notifikasi browser</h3><p className="mt-2 text-[11px] leading-relaxed text-slate-400">Notifikasi muncul saat halaman Auto-Cek terbuka dan izin browser sudah diberikan.</p><button onClick={enableNotifications} className="mt-4 text-[11px] font-semibold text-teal-200">{permission === 'granted' ? 'Notifikasi diizinkan' : 'Aktifkan notifikasi'} →</button></section></div>
         </div>
-      </main>
+        <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><h3 className="text-sm font-semibold">Recent activity</h3><p className="mt-1 text-[11px] text-slate-500">Perubahan dan error terbaru</p></div>{events.length ? events.map(ev => <div key={ev.id} className="flex items-center gap-3 border-b border-white/[0.04] px-5 py-4 last:border-0"><div className={cn('grid h-9 w-9 place-items-center rounded-lg', ev.event_type === 'error' ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}><Activity size={16}/></div><div className="min-w-0 flex-1"><div className="text-xs font-medium">{ev.ac_monitors?.name || 'Monitor'} · {ev.summary}</div><div className="mt-1 text-[10px] capitalize text-slate-500">{ev.event_type} · {time(ev.created_at)}</div></div></div>) : <div className="p-8 text-center text-xs text-slate-500">Belum ada aktivitas. Pemeriksaan pertama akan tercatat di sini.</div>}</section>
+        <footer className="flex flex-col gap-2 py-7 text-[10px] text-slate-600 sm:flex-row sm:justify-between"><span>Auto-Cek · API Monitoring Workspace</span><span className="flex items-center gap-2"><ShieldCheck size={12}/> Credentials stay server-side</span></footer>
+      </div>
+    </main>
 
-      {showModal && <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"><div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#10182a] p-5 shadow-2xl sm:p-6"><div className="mb-5 flex items-start justify-between"><div><div className="text-sm font-semibold">Tambah monitor baru</div><p className="mt-1 text-xs text-slate-500">Mulai dengan konfigurasi dasar endpoint.</p></div><button onClick={() => setShowModal(false)} className="grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-white/5"><X size={17}/></button></div><form onSubmit={addMonitor} className="space-y-4"><Field label="Nama monitor"><input required value={form.name} onChange={e => setForm({...form, name:e.target.value})} placeholder="Contoh: Cek status pesanan" className="field"/></Field><Field label="Target URL"><input required type="url" value={form.url} onChange={e => setForm({...form, url:e.target.value})} placeholder="https://api.example.com/v1/data" className="field"/></Field><div className="grid grid-cols-2 gap-3"><Field label="HTTP method"><select value={form.method} onChange={e => setForm({...form, method:e.target.value})} className="field"><option>GET</option><option>POST</option></select></Field><Field label="Interval (detik)"><input type="number" min="60" step="1" value={form.interval} onChange={e => setForm({...form, interval:e.target.value})} className="field"/></Field></div><div className="rounded-lg border border-teal-300/10 bg-teal-300/[0.05] p-3 text-[10px] leading-relaxed text-slate-400"><ShieldCheck size={13} className="mr-1 inline text-teal-300"/> Ini masih preview lokal. Headers, cookies, body, pemilihan field JSON, dan penyimpanan backend akan ditambahkan pada tahap berikutnya.</div><div className="flex justify-end gap-2 pt-2"><button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-white/10 px-4 py-2.5 text-xs text-slate-300">Batal</button><button className="rounded-lg bg-teal-300 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-teal-200">Tambah monitor</button></div></form></div></div>}
-      {toast && <div className="fixed bottom-5 right-5 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-teal-300/20 bg-[#142336] px-4 py-3 text-xs text-teal-100 shadow-2xl"><Check size={15}/>{toast}<button onClick={() => setToast('')}><X size={13}/></button></div>}
-    </div>
-  )
+    {showModal && <div className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-black/70 p-4 backdrop-blur-sm"><div className="my-auto w-full max-w-2xl rounded-2xl border border-white/10 bg-[#10182a] p-5 shadow-2xl sm:p-6"><div className="mb-5 flex items-start justify-between"><div><h3 className="text-sm font-semibold">Tambah monitor baru</h3><p className="mt-1 text-xs text-slate-500">Atur endpoint, autentikasi, dan field yang dipantau.</p></div><button onClick={() => setShowModal(false)} className="grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-white/5"><X size={17}/></button></div>
+      <form onSubmit={addMonitor} className="space-y-4"><Field label="Nama monitor"><input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="Contoh: Status pesanan" className="field"/></Field><Field label="Target URL"><input required type="url" value={form.url} onChange={e => setForm({ ...form, url: e.target.value })} placeholder="https://api.example.com/v1/data" className="field"/></Field>
+        <div className="grid grid-cols-2 gap-3"><Field label="HTTP method"><select value={form.method} onChange={e => setForm({ ...form, method: e.target.value })} className="field"><option>GET</option><option>POST</option></select></Field><Field label="Interval"><select value={form.interval} onChange={e => setForm({ ...form, interval: e.target.value })} className="field"><option value="60">60 detik</option><option value="120">120 detik</option><option value="300">5 menit</option><option value="600">10 menit</option></select></Field></div>
+        <Field label="Headers / Cookie / Authorization (JSON)"><textarea rows="3" value={form.headers} onChange={e => setForm({ ...form, headers: e.target.value })} className="field font-mono text-xs" placeholder={'{"Authorization":"Bearer token"}'}/></Field>
+        <Field label="Query parameters (JSON)"><textarea rows="2" value={form.query} onChange={e => setForm({ ...form, query: e.target.value })} className="field font-mono text-xs" placeholder={'{"page":1}'}/></Field>
+        {form.method === 'POST' && <Field label="Request body (JSON)"><textarea rows="3" value={form.body} onChange={e => setForm({ ...form, body: e.target.value })} className="field font-mono text-xs" placeholder={'{"status":"active"}'}/></Field>}
+        <Field label="Field JSON yang dipantau (opsional, pisahkan koma)"><input value={form.paths} onChange={e => setForm({ ...form, paths: e.target.value })} className="field" placeholder="data.status, data.items, meta.total"/></Field>
+        <div className="rounded-lg border border-teal-300/10 bg-teal-300/[0.05] p-3 text-[10px] leading-relaxed text-slate-400"><ShieldCheck size={13} className="mr-1 inline text-teal-300"/> Credential disimpan di tabel privat. Maksimal 5 target per akun.</div>
+        <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-white/10 px-4 py-2.5 text-xs text-slate-300">Batal</button><button disabled={busy} className="rounded-lg bg-teal-300 px-4 py-2.5 text-xs font-bold text-slate-950 disabled:opacity-50">{busy ? 'Menyimpan…' : 'Simpan monitor'}</button></div>
+      </form></div></div>}
+    {toast && <div className="fixed bottom-5 right-5 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-teal-300/20 bg-[#142336] px-4 py-3 text-xs text-teal-100 shadow-2xl"><Check size={15}/>{toast}<button onClick={() => setToast('')}><X size={13}/></button></div>}
+  </div>
 }
 
-function Stat({ icon: Icon, label, value, hint, accent }) {
-  return <div className="rounded-xl border border-white/[0.08] bg-[#0d1425] p-4"><div className="flex items-center justify-between"><span className="text-[11px] text-slate-500">{label}</span><Icon size={16} className={accent ? 'text-teal-300' : 'text-slate-500'}/></div><div className="mt-3 text-2xl font-semibold tracking-tight">{value}</div><div className="mt-1 text-[10px] text-slate-600">{hint}</div></div>
+function AuthScreen({ authMode, setAuthMode, email, setEmail, password, setPassword, authBusy, authMessage, authenticate }) {
+  return <div className="grid min-h-screen place-items-center bg-[#090e1b] px-4 text-slate-100"><div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0d1425] p-7 shadow-2xl"><Brand compact/><h1 className="mt-8 text-xl font-semibold">{authMode === 'login' ? 'Masuk ke Auto-Cek' : 'Buat akun Auto-Cek'}</h1><p className="mt-2 text-xs leading-relaxed text-slate-400">Kelola target API dan pantau perubahan secara otomatis.</p><form onSubmit={authenticate} className="mt-6 space-y-4"><Field label="Email"><input required type="email" value={email} onChange={e => setEmail(e.target.value)} className="field" placeholder="nama@email.com"/></Field><Field label="Password"><input required minLength="6" type="password" value={password} onChange={e => setPassword(e.target.value)} className="field" placeholder="Minimal 6 karakter"/></Field>{authMessage && <p className="rounded-lg border border-amber-400/20 bg-amber-400/10 p-3 text-xs text-amber-200">{authMessage}</p>}<button disabled={authBusy} className="w-full rounded-lg bg-teal-300 py-3 text-xs font-bold text-slate-950 disabled:opacity-50">{authBusy ? 'Memproses…' : authMode === 'login' ? 'Masuk' : 'Daftar'}</button></form><p className="mt-5 text-center text-xs text-slate-500">{authMode === 'login' ? 'Belum punya akun?' : 'Sudah punya akun?'} <button onClick={() => setAuthMode(authMode === 'login' ? 'signup' : 'login')} className="font-semibold text-teal-300">{authMode === 'login' ? 'Daftar sekarang' : 'Masuk'}</button></p></div></div>
 }
-function EngineRow({ label, value }) { return <div className="flex items-center justify-between text-[10px]"><span className="text-slate-500">{label}</span><span className="text-slate-400">{value}</span></div> }
+function Brand({ compact = false }) { return <div className={cn('flex items-center gap-3', compact ? '' : 'h-[76px] border-b border-white/[0.07] px-6')}><div className="grid h-9 w-9 place-items-center rounded-xl bg-teal-400 text-slate-950"><Activity size={20} strokeWidth={2.7}/></div><div><div className="text-[16px] font-bold tracking-tight">auto<span className="text-teal-300">-cek</span></div><div className="text-[10px] tracking-[.18em] text-slate-500">API MONITORING</div></div></div> }
+function Stat({ icon: Icon, label, value, hint, accent }) { return <div className="rounded-xl border border-white/[0.08] bg-[#0d1425] p-4"><div className="flex items-center justify-between"><span className="text-[11px] text-slate-500">{label}</span><Icon size={16} className={accent ? 'text-teal-300' : 'text-slate-500'}/></div><div className="mt-3 text-2xl font-semibold tracking-tight">{value}</div><div className="mt-1 text-[10px] text-slate-600">{hint}</div></div> }
 function Field({ label, children }) { return <label className="block text-[11px] font-medium text-slate-300">{label}<div className="mt-2">{children}</div></label> }
+function EngineRow({ label, value }) { return <div className="flex items-center justify-between text-[10px]"><span className="text-slate-500">{label}</span><span className="text-slate-400">{value}</span></div> }
+function Status({ status, active }) { const label = !active ? 'Paused' : status === 'ok' ? 'Healthy' : status === 'changed' ? 'Changed' : status === 'error' ? 'Error' : 'Waiting'; const color = !active ? 'text-slate-500' : status === 'error' ? 'text-rose-300' : status === 'changed' ? 'text-amber-300' : status === 'ok' ? 'text-teal-300' : 'text-sky-300'; return <span className={cn('inline-flex items-center gap-1.5 text-[10px]', color)}><span className={cn('h-1.5 w-1.5 rounded-full', status === 'error' ? 'bg-rose-300' : status === 'changed' ? 'bg-amber-300' : status === 'ok' ? 'bg-teal-300' : 'bg-slate-500')}/>{label}</span> }
 
 export default App
