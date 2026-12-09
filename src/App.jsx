@@ -29,6 +29,8 @@ function App() {
   const [monitors, setMonitors] = useState([])
   const [events, setEvents] = useState([])
   const [history, setHistory] = useState([])
+  const [showAllHistory, setShowAllHistory] = useState(false)
+  const [clearingHistory, setClearingHistory] = useState(false)
   const [selectedSnapshot, setSelectedSnapshot] = useState(null)
   const [search, setSearch] = useState('')
   const [activeNav, setActiveNav] = useState('Overview')
@@ -51,7 +53,7 @@ function App() {
     const [{ data: ms, error: me }, { data: es, error: ee }, { data: hs, error: he }] = await Promise.all([
       supabase.from('ac_monitors').select('*').order('created_at', { ascending: false }),
       supabase.from('ac_events').select('*, ac_monitors(name, watch_mode, count_path)').order('created_at', { ascending: false }).limit(100),
-      supabase.from('ac_snapshots').select('*, ac_monitors(name, watch_mode, count_path)').order('checked_at', { ascending: false }).limit(100)
+      supabase.from('ac_snapshots').select('*, ac_monitors(name, watch_mode, count_path)').order('checked_at', { ascending: false }).limit(10)
     ])
     if (me) setToast(me.message)
     else setMonitors(ms || [])
@@ -182,6 +184,27 @@ function App() {
     else setToast('Response request untuk aktivitas ini belum tersedia.')
   }
 
+  async function clearRequestHistory() {
+    if (!confirm('Hapus seluruh riwayat request yang tersimpan? Data aktivitas monitor tidak akan dihapus.')) return
+    setClearingHistory(true)
+    try {
+      const monitorIds = monitors.map(m => m.id)
+      if (monitorIds.length) {
+        const { error } = await supabase.from('ac_snapshots').delete().in('monitor_id', monitorIds)
+        if (error) throw error
+      }
+      setHistory([])
+      setShowAllHistory(false)
+      setSelectedSnapshot(null)
+      setToast('Riwayat request berhasil dibersihkan.')
+      await refresh()
+    } catch (err) {
+      setToast(err.message || 'Gagal menghapus riwayat request.')
+    } finally {
+      setClearingHistory(false)
+    }
+  }
+
   async function logout() { await supabase.auth.signOut() }
 
   if (!ready) return <div className="grid min-h-screen place-items-center bg-[#090e1b] text-sm text-slate-400">Memuat Auto-Cek…</div>
@@ -210,7 +233,7 @@ function App() {
             <section className="rounded-xl border border-teal-300/15 bg-gradient-to-br from-teal-300/[0.09] to-transparent p-5"><div className="mb-3 flex h-8 w-8 items-center justify-center rounded-lg bg-teal-300/10 text-teal-200"><BellRing size={16}/></div><h3 className="text-sm font-semibold">Notifikasi browser</h3><p className="mt-2 text-[11px] leading-relaxed text-slate-400">Notifikasi muncul saat halaman Auto-Cek terbuka dan izin browser sudah diberikan.</p><button onClick={enableNotifications} className="mt-4 text-[11px] font-semibold text-teal-200">{permission === 'granted' ? 'Notifikasi diizinkan' : 'Aktifkan notifikasi'} →</button></section></div>
         </div>
         <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><h3 className="text-sm font-semibold">Recent activity</h3><p className="mt-1 text-[11px] text-slate-500">Perubahan dan error terbaru · klik untuk melihat response pemicunya</p></div>{events.length ? events.map(ev => { const monitor = monitors.find(m => m.id === ev.monitor_id); const countNow = monitor?.watch_mode === 'count' ? getArrayCount(monitor.last_snapshot, monitor.count_path || 'data') : null; const isLegacy = monitor?.watch_mode === 'count' && !ev.changes?.some(change => String(change.path || '').endsWith('.length')) && ev.event_type !== 'error'; return <div key={ev.id} className="flex flex-col gap-3 border-b border-white/[0.04] px-5 py-4 last:border-0 sm:flex-row sm:items-center"><div className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-lg', ev.event_type === 'error' ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}><Activity size={16}/></div><div className="min-w-0 flex-1"><div className="text-xs font-medium">{ev.ac_monitors?.name || 'Monitor'} · {ev.summary}</div><div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] capitalize text-slate-500"><span>{ev.event_type} · {time(ev.created_at)}</span>{countNow !== null && countNow !== undefined && <span className="rounded bg-teal-400/10 px-2 py-0.5 font-semibold text-teal-200">Total saat ini: {countNow}</span>}{isLegacy && <span className="rounded bg-amber-400/10 px-2 py-0.5 text-amber-200">Aktivitas mode lama</span>}</div></div><button onClick={() => openEventRequest(ev)} className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-white/10 px-3 text-[10px] font-semibold text-teal-200 hover:bg-teal-300/10"><Eye size={13}/> Lihat request</button></div>}) : <div className="p-8 text-center text-xs text-slate-500">Belum ada aktivitas. Pemeriksaan pertama akan tercatat di sini.</div>}</section>
-        <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold">Riwayat request</h3><p className="mt-1 text-[11px] text-slate-500">Hasil respons dari pemeriksaan endpoint terakhir (maks. 100 request)</p></div><span className="text-[10px] text-slate-500">{history.length} request</span></div></div>{history.length ? <div className="divide-y divide-white/[0.05]">{history.map(item => <div key={item.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold">{item.ac_monitors?.name || 'Monitor'}</span><span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[9px] text-slate-400">{item.request_method || 'HTTP'}</span><span className={cn('rounded px-2 py-0.5 font-mono text-[9px]', item.error_message || (item.http_status && item.http_status >= 400) ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}>{item.http_status || 'ERROR'}</span><span className="text-[10px] text-slate-500">{item.duration_ms ?? '—'} ms</span>{item.ac_monitors?.watch_mode === 'count' && <span className="rounded bg-teal-400/10 px-2 py-0.5 text-[9px] font-semibold text-teal-200">Total: {getArrayCount(item.response_data, item.ac_monitors?.count_path || 'data') ?? '—'}</span>}</div><div className="mt-1 truncate font-mono text-[10px] text-slate-500">{item.request_url || ''}</div><div className="mt-1 text-[10px] text-slate-600">{time(item.checked_at)}{item.error_message ? ' · ' + item.error_message : ''}</div></div><button onClick={() => setSelectedSnapshot(item)} className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-white/10 px-3 text-[10px] font-semibold text-teal-200 hover:bg-teal-300/10"><Eye size={13}/> Lihat response</button></div>)}</div> : <div className="p-8 text-center text-xs text-slate-500">Belum ada riwayat request. Hasil pemeriksaan otomatis akan muncul di sini.</div>}</section>
+        <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h3 className="text-sm font-semibold">Riwayat request</h3><p className="mt-1 text-[11px] text-slate-500">Menampilkan 3 terbaru, maksimal 10 request</p></div><div className="flex items-center gap-3"><span className="text-[10px] text-slate-500">{history.length} request</span>{history.length > 0 && <button disabled={clearingHistory} onClick={clearRequestHistory} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-400/20 px-3 text-[10px] font-semibold text-rose-300 hover:bg-rose-400/10 disabled:opacity-50"><Trash2 size={12}/>{clearingHistory ? 'Menghapus…' : 'Clear riwayat'}</button>}</div></div></div>{history.length ? <><div className="divide-y divide-white/[0.05]">{history.slice(0, showAllHistory ? 10 : 3).map(item => <div key={item.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold">{item.ac_monitors?.name || 'Monitor'}</span><span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[9px] text-slate-400">{item.request_method || 'HTTP'}</span><span className={cn('rounded px-2 py-0.5 font-mono text-[9px]', item.error_message || (item.http_status && item.http_status >= 400) ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}>{item.http_status || 'ERROR'}</span><span className="text-[10px] text-slate-500">{item.duration_ms ?? '—'} ms</span>{item.ac_monitors?.watch_mode === 'count' && <span className="rounded bg-teal-400/10 px-2 py-0.5 text-[9px] font-semibold text-teal-200">Total: {getArrayCount(item.response_data, item.ac_monitors?.count_path || 'data') ?? '—'}</span>}</div><div className="mt-1 truncate font-mono text-[10px] text-slate-500">{item.request_url || ''}</div><div className="mt-1 text-[10px] text-slate-600">{time(item.checked_at)}{item.error_message ? ' · ' + item.error_message : ''}</div></div><button onClick={() => setSelectedSnapshot(item)} className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-white/10 px-3 text-[10px] font-semibold text-teal-200 hover:bg-teal-300/10"><Eye size={13}/> Lihat response</button></div>)}</div>{history.length > 3 && <div className="flex justify-center border-t border-white/[0.07] p-3"><button onClick={() => setShowAllHistory(v => !v)} className="rounded-lg px-4 py-2 text-[10px] font-semibold text-teal-200 hover:bg-teal-300/10">{showAllHistory ? 'Tampilkan lebih sedikit' : 'Lihat lainnya (' + Math.min(history.length, 10) + ')'}</button></div>}</> : <div className="p-8 text-center text-xs text-slate-500">Belum ada riwayat request. Hasil pemeriksaan otomatis akan muncul di sini.</div>}</section>
         <footer className="flex flex-col gap-2 py-7 text-[10px] text-slate-600 sm:flex-row sm:justify-between"><span>Auto-Cek · API Monitoring Workspace</span><span className="flex items-center gap-2"><ShieldCheck size={12}/> Credentials stay server-side</span></footer>
       </div>
     </main>
