@@ -30,7 +30,7 @@ function App() {
   const [toast, setToast] = useState('')
   const [permission, setPermission] = useState('Notification' in window ? Notification.permission : 'unsupported')
   const knownEvents = useRef(new Set())
-  const [form, setForm] = useState({ name: '', url: '', method: 'GET', interval: '60', paths: '', headers: '{}', query: '{}', body: '' })
+  const [form, setForm] = useState({ name: '', url: '', method: 'GET', interval: '60', watchMode: 'changes', countPath: 'data', paths: '', headers: '{}', query: '{}', body: '' })
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true) })
@@ -97,6 +97,7 @@ function App() {
       const { data: monitor, error } = await supabase.from('ac_monitors').insert({
         user_id: session.user.id, name: form.name.trim(), target_url: form.url.trim(),
         method: form.method, interval_seconds: Math.max(60, Number(form.interval) || 60),
+        watch_mode: form.watchMode, count_path: form.watchMode === 'count' ? (form.countPath.trim() || 'data') : null,
         selected_paths: paths, is_active: true, next_check_at: new Date().toISOString()
       }).select().single()
       if (error) throw error
@@ -108,7 +109,7 @@ function App() {
         throw new Error(configError.message || 'Konfigurasi request gagal disimpan.')
       }
       setShowModal(false)
-      setForm({ name: '', url: '', method: 'GET', interval: '60', paths: '', headers: '{}', query: '{}', body: '' })
+      setForm({ name: '', url: '', method: 'GET', interval: '60', watchMode: 'changes', countPath: 'data', paths: '', headers: '{}', query: '{}', body: '' })
       setToast('Monitor berhasil disimpan.')
       await refresh()
     } catch (err) { setToast(err.message || 'Gagal menyimpan monitor.') }
@@ -172,7 +173,8 @@ function App() {
         <Field label="Headers / Cookie / Authorization (JSON)"><textarea rows="3" value={form.headers} onChange={e => setForm({ ...form, headers: e.target.value })} className="field font-mono text-xs" placeholder={'{"Authorization":"Bearer token"}'}/></Field>
         <Field label="Query parameters (JSON)"><textarea rows="2" value={form.query} onChange={e => setForm({ ...form, query: e.target.value })} className="field font-mono text-xs" placeholder={'{"page":1}'}/></Field>
         {form.method === 'POST' && <Field label="Request body (JSON)"><textarea rows="3" value={form.body} onChange={e => setForm({ ...form, body: e.target.value })} className="field font-mono text-xs" placeholder={'{"status":"active"}'}/></Field>}
-        <Field label="Field JSON yang dipantau (opsional, pisahkan koma)"><input value={form.paths} onChange={e => setForm({ ...form, paths: e.target.value })} className="field" placeholder="data.status, data.items, meta.total"/></Field>
+        <Field label="Mode pemantauan"><select value={form.watchMode} onChange={e => setForm({ ...form, watchMode: e.target.value })} className="field"><option value="changes">Pantau perubahan isi data</option><option value="count">Pantau jumlah data (array length)</option></select></Field>
+        {form.watchMode === 'count' ? <><Field label="Path array yang dihitung"><input required value={form.countPath} onChange={e => setForm({ ...form, countPath: e.target.value })} className="field font-mono" placeholder="data"/></Field><p className="rounded-lg border border-teal-300/10 bg-teal-300/[0.05] p-3 text-[10px] leading-relaxed text-slate-400">Auto-Cek hanya menghitung jumlah elemen array. Contoh: data berisi 41 item, maka yang dipantau adalah data.length = 41. Perubahan isi tanpa perubahan jumlah tidak mengirim notifikasi.</p></> : <Field label="Field JSON yang dipantau (opsional, pisahkan koma)"><input value={form.paths} onChange={e => setForm({ ...form, paths: e.target.value })} className="field" placeholder="data.status, data.items, meta.total"/></Field>}
         <div className="rounded-lg border border-teal-300/10 bg-teal-300/[0.05] p-3 text-[10px] leading-relaxed text-slate-400"><ShieldCheck size={13} className="mr-1 inline text-teal-300"/> Credential disimpan di tabel privat. Maksimal 5 target per akun.</div>
         <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-white/10 px-4 py-2.5 text-xs text-slate-300">Batal</button><button disabled={busy} className="rounded-lg bg-teal-300 px-4 py-2.5 text-xs font-bold text-slate-950 disabled:opacity-50">{busy ? 'Menyimpan…' : 'Simpan monitor'}</button></div>
       </form></div></div>}
