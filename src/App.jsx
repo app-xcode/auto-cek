@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, Bell, BellRing, Check, Clock3, Globe2, LayoutDashboard, ListChecks, LogOut, Pause, Play, Plus, Radio, Search, ShieldCheck, Trash2, X, Zap, Settings2 } from 'lucide-react'
+import { Activity, Bell, BellRing, Check, Clock3, Globe2, LayoutDashboard, ListChecks, LogOut, Pause, Play, Plus, Radio, Search, ShieldCheck, Trash2, X, Zap, Settings2, Eye, Code2 } from 'lucide-react'
 import { supabase } from './lib/supabase'
 
 const cn = (...v) => v.filter(Boolean).join(' ')
@@ -21,6 +21,8 @@ function App() {
   const [authMessage, setAuthMessage] = useState('')
   const [monitors, setMonitors] = useState([])
   const [events, setEvents] = useState([])
+  const [history, setHistory] = useState([])
+  const [selectedSnapshot, setSelectedSnapshot] = useState(null)
   const [search, setSearch] = useState('')
   const [activeNav, setActiveNav] = useState('Overview')
   const [showModal, setShowModal] = useState(false)
@@ -37,9 +39,10 @@ function App() {
   }, [])
 
   const refresh = async (notify = false) => {
-    const [{ data: ms, error: me }, { data: es, error: ee }] = await Promise.all([
+    const [{ data: ms, error: me }, { data: es, error: ee }, { data: hs, error: he }] = await Promise.all([
       supabase.from('ac_monitors').select('*').order('created_at', { ascending: false }),
-      supabase.from('ac_events').select('*, ac_monitors(name)').order('created_at', { ascending: false }).limit(40)
+      supabase.from('ac_events').select('*, ac_monitors(name)').order('created_at', { ascending: false }).limit(40),
+      supabase.from('ac_snapshots').select('*, ac_monitors(name)').order('checked_at', { ascending: false }).limit(100)
     ])
     if (me) setToast(me.message)
     else setMonitors(ms || [])
@@ -54,10 +57,12 @@ function App() {
       knownEvents.current = new Set(incoming.map(ev => ev.id))
       setEvents(incoming)
     }
+    if (he) setToast(he.message)
+    else setHistory(hs || [])
   }
 
   useEffect(() => {
-    if (!session) { setMonitors([]); setEvents([]); knownEvents.current.clear(); return }
+    if (!session) { setMonitors([]); setEvents([]); setHistory([]); knownEvents.current.clear(); return }
     let active = true
     const load = async (notify = false) => { if (active) await refresh(notify) }
     load(false)
@@ -133,7 +138,7 @@ function App() {
   if (!ready) return <div className="grid min-h-screen place-items-center bg-[#090e1b] text-sm text-slate-400">Memuat Auto-Cek…</div>
   if (!session) return <AuthScreen {...{ authMode, setAuthMode, email, setEmail, password, setPassword, authBusy, authMessage, authenticate }} />
 
-  const nav = [{ label: 'Overview', icon: LayoutDashboard }, { label: 'Monitors', icon: Radio, count: monitors.length }, { label: 'Activity log', icon: ListChecks }]
+  const nav = [{ label: 'Overview', icon: LayoutDashboard }, { label: 'Monitors', icon: Radio, count: monitors.length }, { label: 'Activity log', icon: ListChecks }, { label: 'Request history', icon: Code2, count: history.length }]
   return <div className="min-h-screen bg-[#090e1b] text-slate-100">
     <aside className="fixed inset-y-0 left-0 z-20 hidden w-[250px] flex-col border-r border-white/[0.07] bg-[#0c1222] lg:flex">
       <Brand />
@@ -156,6 +161,7 @@ function App() {
             <section className="rounded-xl border border-teal-300/15 bg-gradient-to-br from-teal-300/[0.09] to-transparent p-5"><div className="mb-3 flex h-8 w-8 items-center justify-center rounded-lg bg-teal-300/10 text-teal-200"><BellRing size={16}/></div><h3 className="text-sm font-semibold">Notifikasi browser</h3><p className="mt-2 text-[11px] leading-relaxed text-slate-400">Notifikasi muncul saat halaman Auto-Cek terbuka dan izin browser sudah diberikan.</p><button onClick={enableNotifications} className="mt-4 text-[11px] font-semibold text-teal-200">{permission === 'granted' ? 'Notifikasi diizinkan' : 'Aktifkan notifikasi'} →</button></section></div>
         </div>
         <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><h3 className="text-sm font-semibold">Recent activity</h3><p className="mt-1 text-[11px] text-slate-500">Perubahan dan error terbaru</p></div>{events.length ? events.map(ev => <div key={ev.id} className="flex items-center gap-3 border-b border-white/[0.04] px-5 py-4 last:border-0"><div className={cn('grid h-9 w-9 place-items-center rounded-lg', ev.event_type === 'error' ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}><Activity size={16}/></div><div className="min-w-0 flex-1"><div className="text-xs font-medium">{ev.ac_monitors?.name || 'Monitor'} · {ev.summary}</div><div className="mt-1 text-[10px] capitalize text-slate-500">{ev.event_type} · {time(ev.created_at)}</div></div></div>) : <div className="p-8 text-center text-xs text-slate-500">Belum ada aktivitas. Pemeriksaan pertama akan tercatat di sini.</div>}</section>
+        <section className="mt-5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0d1425]"><div className="border-b border-white/[0.07] px-5 py-4"><div className="flex items-center justify-between"><div><h3 className="text-sm font-semibold">Riwayat request</h3><p className="mt-1 text-[11px] text-slate-500">Hasil respons dari pemeriksaan endpoint terakhir (maks. 100 request)</p></div><span className="text-[10px] text-slate-500">{history.length} request</span></div></div>{history.length ? <div className="divide-y divide-white/[0.05]">{history.map(item => <div key={item.id} className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center"><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="text-xs font-semibold">{item.ac_monitors?.name || 'Monitor'}</span><span className="rounded bg-white/[0.06] px-2 py-0.5 font-mono text-[9px] text-slate-400">{item.request_method || 'HTTP'}</span><span className={cn('rounded px-2 py-0.5 font-mono text-[9px]', item.error_message || (item.http_status && item.http_status >= 400) ? 'bg-rose-400/10 text-rose-300' : 'bg-teal-400/10 text-teal-300')}>{item.http_status || 'ERROR'}</span><span className="text-[10px] text-slate-500">{item.duration_ms ?? '—'} ms</span></div><div className="mt-1 truncate font-mono text-[10px] text-slate-500">{item.request_url || ''}</div><div className="mt-1 text-[10px] text-slate-600">{time(item.checked_at)}{item.error_message ? ' · ' + item.error_message : ''}</div></div><button onClick={() => setSelectedSnapshot(item)} className="inline-flex h-8 shrink-0 items-center justify-center gap-2 rounded-lg border border-white/10 px-3 text-[10px] font-semibold text-teal-200 hover:bg-teal-300/10"><Eye size={13}/> Lihat response</button></div>)}</div> : <div className="p-8 text-center text-xs text-slate-500">Belum ada riwayat request. Hasil pemeriksaan otomatis akan muncul di sini.</div>}</section>
         <footer className="flex flex-col gap-2 py-7 text-[10px] text-slate-600 sm:flex-row sm:justify-between"><span>Auto-Cek · API Monitoring Workspace</span><span className="flex items-center gap-2"><ShieldCheck size={12}/> Credentials stay server-side</span></footer>
       </div>
     </main>
@@ -170,6 +176,7 @@ function App() {
         <div className="rounded-lg border border-teal-300/10 bg-teal-300/[0.05] p-3 text-[10px] leading-relaxed text-slate-400"><ShieldCheck size={13} className="mr-1 inline text-teal-300"/> Credential disimpan di tabel privat. Maksimal 5 target per akun.</div>
         <div className="flex justify-end gap-2 pt-2"><button type="button" onClick={() => setShowModal(false)} className="rounded-lg border border-white/10 px-4 py-2.5 text-xs text-slate-300">Batal</button><button disabled={busy} className="rounded-lg bg-teal-300 px-4 py-2.5 text-xs font-bold text-slate-950 disabled:opacity-50">{busy ? 'Menyimpan…' : 'Simpan monitor'}</button></div>
       </form></div></div>}
+    {selectedSnapshot && <div className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-sm"><div className="my-auto max-h-[90vh] w-full max-w-4xl overflow-hidden rounded-2xl border border-white/10 bg-[#10182a] shadow-2xl"><div className="flex items-start justify-between border-b border-white/[0.08] p-5"><div className="min-w-0"><h3 className="text-sm font-semibold">Detail response</h3><p className="mt-1 truncate text-[10px] text-slate-500">{selectedSnapshot.request_method} · {selectedSnapshot.request_url}</p><div className="mt-2 flex flex-wrap gap-2 text-[10px] text-slate-400"><span>HTTP: {selectedSnapshot.http_status || 'Tidak tersedia'}</span><span>· {selectedSnapshot.duration_ms ?? '—'} ms</span><span>· {time(selectedSnapshot.checked_at)}</span></div></div><button onClick={() => setSelectedSnapshot(null)} className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-white/5"><X size={17}/></button></div><div className="max-h-[70vh] overflow-auto p-5"><div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Response body (JSON)</div>{selectedSnapshot.error_message && <div className="mb-3 rounded-lg border border-rose-400/20 bg-rose-400/10 p-3 text-xs text-rose-200">{selectedSnapshot.error_message}</div>}<pre className="overflow-x-auto rounded-xl border border-white/[0.07] bg-[#080d18] p-4 text-[11px] leading-relaxed text-teal-100">{JSON.stringify(selectedSnapshot.response_body ?? selectedSnapshot.response_data ?? null, null, 2)}</pre></div><div className="flex justify-end border-t border-white/[0.08] p-4"><button onClick={() => setSelectedSnapshot(null)} className="rounded-lg border border-white/10 px-4 py-2 text-xs text-slate-300">Tutup</button></div></div></div>}
     {toast && <div className="fixed bottom-5 right-5 z-50 flex max-w-sm items-center gap-2 rounded-xl border border-teal-300/20 bg-[#142336] px-4 py-3 text-xs text-teal-100 shadow-2xl"><Check size={15}/>{toast}<button onClick={() => setToast('')}><X size={13}/></button></div>}
   </div>
 }
