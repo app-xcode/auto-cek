@@ -52,8 +52,8 @@ function App() {
   const refresh = async (notify = false) => {
     const [{ data: ms, error: me }, { data: es, error: ee }, { data: hs, error: he }] = await Promise.all([
       supabase.from('ac_monitors').select('*').order('created_at', { ascending: false }),
-      supabase.from('ac_events').select('*, ac_monitors(name, watch_mode, count_path)').order('created_at', { ascending: false }).limit(100),
-      supabase.from('ac_snapshots').select('*, ac_monitors(name, watch_mode, count_path)').order('checked_at', { ascending: false }).limit(10)
+      supabase.from('ac_events').select('*, ac_monitors(name, watch_mode, count_path, count_filter)').order('created_at', { ascending: false }).limit(100),
+      supabase.from('ac_snapshots').select('*, ac_monitors(name, watch_mode, count_path, count_filter)').order('checked_at', { ascending: false }).limit(10)
     ])
     if (me) setToast(me.message)
     else setMonitors(ms || [])
@@ -172,7 +172,7 @@ function App() {
     let snapshot = ev.snapshot_id ? history.find(item => item.id === ev.snapshot_id) : null
     if (!snapshot) {
       const { data, error } = await supabase.from('ac_snapshots')
-        .select('*, ac_monitors(name, watch_mode, count_path)')
+        .select('*, ac_monitors(name, watch_mode, count_path, count_filter)')
         .eq('monitor_id', ev.monitor_id)
         .order('checked_at', { ascending: false })
         .limit(1)
